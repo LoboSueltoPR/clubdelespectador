@@ -6,6 +6,7 @@ const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?for
 async function loadAgendaFromSheets() {
   try {
     const response = await fetch(SHEET_URL);
+    if (!response.ok) throw new Error(`La planilla respondió ${response.status}`);
     const csvText = await response.text();
     const events = parseCSV(csvText);
 
@@ -14,6 +15,7 @@ async function loadAgendaFromSheets() {
 
     // Render agenda
     renderAgenda(eventsByMonth);
+    ocultarCargando();
 
     console.log('✅ Agenda cargada correctamente desde Google Sheets');
   } catch (error) {
@@ -36,6 +38,9 @@ function parseCSV(csvText) {
     lugar: headers.findIndex(h => h.toLowerCase().includes('lugar')),
     descripcion: headers.findIndex(h => h.toLowerCase().includes('descripcion') || h.toLowerCase().includes('desc'))
   };
+
+  // Si no es la planilla (por ejemplo, la página de login de Google), avisar
+  if (indices.fecha < 0) throw new Error('La planilla no tiene la columna Fecha');
 
   // Parse rows
   for (let i = 1; i < lines.length; i++) {
@@ -83,34 +88,79 @@ function parseCSVLine(line) {
   return result;
 }
 
-// Group events by month
+// Lee la fecha de la planilla sin pasar por UTC: new Date('2026-04-20') es la
+// medianoche de Londres, o sea el 19 a la noche en Argentina.
+// Acepta 2026-04-20, 20/04/2026, 20-4-26, 04-20-2026, "20 de abril de 2026" y
+// "April 20, 2026". Si puede ser día/mes o mes/día, va día/mes.
+const MESES_CORTOS = {
+  ene: 1, jan: 1, feb: 2, mar: 3, abr: 4, apr: 4, may: 5, jun: 6, jul: 7,
+  ago: 8, aug: 8, sep: 9, set: 9, oct: 10, nov: 11, dic: 12, dec: 12
+};
+const MESES_LETRAS = /^(ene(ro)?|jan(uary)?|feb(rero|ruary)?|mar(zo|ch)?|abr(il)?|apr(il)?|mayo?|jun(io|e)?|jul(io|y)?|ago(sto)?|aug(ust)?|sep(t|tiembre|tember)?|set(iembre)?|oct(ubre|ober)?|nov(iembre|ember)?|dic(iembre)?|dec(ember)?)$/;
+
+function parseFecha(texto) {
+  const t = String(texto).trim().toLowerCase();
+  let anio, mes, dia, m;
+
+  if ((m = t.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?!\d)/))) {
+    [anio, mes, dia] = [+m[1], +m[2], +m[3]];
+  } else if ((m = t.match(/(?:^|\s)(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})(?!\d)/))) {
+    [dia, mes, anio] = [+m[1], +m[2], +m[3]];
+    if (mes > 12) [dia, mes] = [mes, dia];
+    if (anio < 100) anio += 2000;
+  } else {
+    // Con el mes en letras, en castellano o en inglés
+    const palabra = (t.match(/[a-z]+/g) || []).find(p => MESES_LETRAS.test(p));
+    const numDia = t.match(/(?:^|\D)(\d{1,2})(?!\d)/);
+    const numAnio = t.match(/\d{4}/);
+    if (!palabra || !numDia || !numAnio) return null;
+    [dia, mes, anio] = [+numDia[1], MESES_CORTOS[palabra.slice(0, 3)], +numAnio[0]];
+  }
+
+  const fecha = new Date(anio, mes - 1, dia);
+  // new Date corre las fechas que no existen (31/02 pasa a marzo): esas no valen
+  const existe = fecha.getFullYear() === anio && fecha.getMonth() === mes - 1 && fecha.getDate() === dia;
+  return existe ? fecha : null;
+}
+
+// '9:30' -> '09:30', para que se ordene antes que '19:00'
+function horaParaOrdenar(hora) {
+  return (hora || '00:00').padStart(5, '0');
+}
+
+// Group events by month: { '2026-04': [eventos en orden] }
 function groupEventsByMonth(events) {
   const months = {};
 
   events.forEach(event => {
     if (!event.fecha) return;
 
-    try {
-      const date = new Date(event.fecha);
-      const monthKey = date.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
-
-      if (!months[monthKey]) {
-        months[monthKey] = [];
-      }
-
-      // Sort by time
-      months[monthKey].push(event);
-      months[monthKey].sort((a, b) => {
-        const timeA = a.hora || '00:00';
-        const timeB = b.hora || '00:00';
-        return timeA.localeCompare(timeB);
-      });
-    } catch (error) {
-      console.warn('Error parsing date:', event.fecha, error);
+    const date = parseFecha(event.fecha);
+    if (!date) {
+      console.warn('Fecha que no se entiende en la agenda:', event.fecha);
+      return;
     }
+
+    const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    if (!months[monthKey]) {
+      months[monthKey] = [];
+    }
+    months[monthKey].push({ ...event, date });
   });
 
+  // Sort by day, then by time
+  Object.values(months).forEach(lista => lista.sort((a, b) =>
+    a.date - b.date || horaParaOrdenar(a.hora).localeCompare(horaParaOrdenar(b.hora))
+  ));
+
   return months;
+}
+
+// '2026-04' -> 'Abril de 2026'
+function nombreDelMes(monthKey) {
+  const [anio, mes] = monthKey.split('-').map(Number);
+  const nombre = new Date(anio, mes - 1, 1).toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
+  return nombre.charAt(0).toUpperCase() + nombre.slice(1);
 }
 
 // Render agenda in the page
@@ -141,7 +191,7 @@ function renderAgenda(eventsByMonth) {
   monthKeys.forEach((month, index) => {
     const btn = document.createElement('button');
     btn.className = `agenda-tab ${index === 0 ? 'active' : ''}`;
-    btn.textContent = month.charAt(0).toUpperCase() + month.slice(1);
+    btn.textContent = nombreDelMes(month);
     btn.onclick = () => mostrarMesAgenda(month);
     tabsContainer.appendChild(btn);
   });
@@ -163,7 +213,7 @@ function renderAgenda(eventsByMonth) {
       dateTimeDiv.className = 'date-time';
 
       const dateP = document.createElement('p');
-      dateP.textContent = formatDate(event.fecha);
+      dateP.textContent = formatDate(event.date);
       dateTimeDiv.appendChild(dateP);
 
       if (event.hora) {
@@ -204,18 +254,13 @@ function renderAgenda(eventsByMonth) {
 }
 
 // Format date to Spanish format
-function formatDate(dateStr) {
-  try {
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('es-AR', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
-  } catch {
-    return dateStr;
-  }
+function formatDate(date) {
+  return date.toLocaleDateString('es-AR', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
 }
 
 // Show/hide months
@@ -240,10 +285,17 @@ function mostrarMesAgenda(month) {
   event.target?.classList.add('active');
 }
 
-// Fallback: show old hardcoded agenda if sheets fails
+// Fallback: si la planilla no carga, avisar en la página
 function showFallbackAgenda() {
-  console.log('Usando agenda con datos locales');
-  // The HTML already has the old agenda, so we don't need to do anything
+  ocultarCargando();
+  const agendaContainer = document.querySelector('.agenda-container');
+  if (!agendaContainer) return;
+  agendaContainer.innerHTML = '<p class="text-center" style="padding: 2rem;">No pudimos cargar la agenda. Probá de nuevo en un rato.</p>';
+}
+
+// Saca el "Cargando eventos..." de abajo del título
+function ocultarCargando() {
+  document.querySelector('#agenda .section-title p')?.remove();
 }
 
 // Load on page ready

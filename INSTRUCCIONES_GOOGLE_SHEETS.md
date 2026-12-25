@@ -63,11 +63,14 @@ const SHEET_ID = '1RXkacnd3Ig5xm_Vws5bGNWKh4-czpEYrpGq6AJLMIkQ';
 
 ## ✅ Validación de Datos
 
-El script acepta cualquier formato de fecha que Google Sheets reconozca:
+El script acepta estos formatos de fecha:
 - `2026-04-20`
 - `20/04/2026`
+- `20 de abril de 2026`
 - `04-20-2026`
 - `April 20, 2026`
+
+Si una fecha se puede leer de las dos formas (`05/04/2026`), se toma primero el día y después el mes: 5 de abril.
 
 ⚠️ **Importante**: La fecha DEBE ser válida, si no, el evento no aparecerá.
 
@@ -78,7 +81,7 @@ El script acepta cualquier formato de fecha que Google Sheets reconozca:
 Los eventos se agrupen **automáticamente por mes**:
 - Si tienes eventos en abril y mayo, aparecerán 2 tabs
 - Cada tab muestra los eventos de ese mes
-- Los eventos dentro de un mes se ordenan por hora
+- Los eventos dentro de un mes se ordenan por día y por hora
 
 ---
 
